@@ -1,0 +1,70 @@
+name: deploy-learning-stack
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: hono-github-lab-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-deploy:
+    runs-on: ubuntu-latest
+    environment: learning
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: aws-actions/setup-sam@v2
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Install and verify
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          sam validate --lint
+          sam build
+
+      - name: Deploy with CloudFormation execution role
+        run: |
+          sam deploy \
+            --stack-name hono-github-lab \
+            --region "${{ vars.AWS_REGION }}" \
+            --s3-bucket "${{ vars.SAM_ARTIFACT_BUCKET }}" \
+            --role-arn "${{ vars.CLOUDFORMATION_EXECUTION_ROLE_ARN }}" \
+            --capabilities CAPABILITY_IAM \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset
+
+      - name: Run the idempotent database migration
+        run: |
+          FUNCTION_NAME="$(aws cloudformation describe-stacks \
+            --stack-name hono-github-lab \
+            --query 'Stacks[0].Outputs[?OutputKey==`MigrationFunctionName`].OutputValue' \
+            --output text)"
+          aws lambda invoke --function-name "$FUNCTION_NAME" migration-result.json
+          jq -e '.ok == true' migration-result.json
+
+      - name: Smoke test
+        run: |
+          API_URL="$(aws cloudformation describe-stacks \
+            --stack-name hono-github-lab \
+            --query 'Stacks[0].Outputs[?OutputKey==`ApiUrl`].OutputValue' \
+            --output text)"
+          curl --fail --retry 5 --retry-all-errors "$API_URL/api/health"
