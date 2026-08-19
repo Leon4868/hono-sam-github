@@ -17,7 +17,8 @@
 环境要求：Node.js 22+、npm。SAM CLI 只在学习 AWS 部署阶段需要。
 
 ```bash
-cd hono-sam-github-lab
+git clone https://github.com/Leon4868/hono-sam-github.git
+cd hono-sam-github
 npm install
 npm run dev
 ```
